@@ -1,99 +1,117 @@
 """
-Tests for Spotify service implementation.
+Tests for YouTube Music service implementation.
 """
 
 import pytest
 from unittest.mock import Mock, patch, MagicMock
 import json
 
-from music_sync.services.spotify.client import SpotifyService
-from music_sync.services.spotify.auth import SpotifyAuth
-from music_sync.services.spotify.exceptions import SpotifyAPIError, SpotifyAuthError
+from music_sync.services.youtube_music.client import YouTubeMusicService
+from music_sync.services.youtube_music.auth import YouTubeMusicAuth
+from music_sync.services.youtube_music.exceptions import (
+    YouTubeMusicAPIError,
+    YouTubeMusicAuthError
+)
 from music_sync.core.models import Song, Artist, Album, LikeStatus
 
 
-class TestSpotifyAuth:
-    """Tests for Spotify authentication."""
+class TestYouTubeMusicAuth:
+    """Tests for YouTube Music authentication."""
 
     @pytest.fixture
     def auth(self, tmp_path):
-        """Create SpotifyAuth with temp token path."""
-        return SpotifyAuth(
+        """Create YouTubeMusicAuth with temp paths."""
+        return YouTubeMusicAuth(
             client_id="test_client_id",
-            redirect_uri="http://127.0.0.1:8888/callback",
-            token_cache_path=tmp_path / "token.json"
+            client_secret="test_client_secret",
+            token_cache_path=tmp_path / "oauth.json"
         )
 
     def test_init(self, auth):
         """Test auth initialization."""
         assert auth.client_id == "test_client_id"
-        assert auth.redirect_uri == "http://127.0.0.1:8888/callback"
+        assert auth.client_secret == "test_client_secret"
+
+    def test_init_no_credentials(self, tmp_path):
+        """Test auth can be created without credentials (for browser auth)."""
+        auth = YouTubeMusicAuth(
+            token_cache_path=tmp_path / "oauth.json"
+        )
+        assert auth.client_id is None
+        assert auth.client_secret is None
 
     def test_is_authenticated_no_token(self, auth):
         """Test is_authenticated when no token exists."""
         assert auth.is_authenticated is False
 
-    def test_is_authenticated_with_token(self, auth, tmp_path):
-        """Test is_authenticated with valid token."""
-        token_data = {
-            "access_token": "test_access_token",
-            "refresh_token": "test_refresh_token",
-            "expires_at": 9999999999  # Far future
-        }
-        token_path = tmp_path / "token.json"
-        token_path.write_text(json.dumps(token_data))
+    def test_is_authenticated_with_browser_auth(self, tmp_path):
+        """Test is_authenticated with browser auth file."""
+        # Create a browser auth file
+        auth = YouTubeMusicAuth(token_cache_path=tmp_path / "oauth.json")
+        browser_path = auth.browser_cache_path
+        browser_path.parent.mkdir(parents=True, exist_ok=True)
+        browser_path.write_text('{"cookie": "test"}')
 
-        auth_with_token = SpotifyAuth(
-            client_id="test",
-            token_cache_path=token_path
-        )
+        # Note: actual check depends on ytmusicapi validation
+        # This test verifies the file exists
+        assert browser_path.exists()
 
-        assert auth_with_token.is_authenticated is True
+    def test_get_client_not_authenticated(self, auth):
+        """Test get_client raises when not authenticated."""
+        with pytest.raises(YouTubeMusicAuthError):
+            auth.get_client()
 
-    def test_generate_pkce_verifier(self, auth):
-        """Test PKCE verifier generation."""
-        verifier = auth._generate_code_verifier()
-        assert len(verifier) >= 43
-        assert len(verifier) <= 128
+    def test_clear_cache_oauth(self, tmp_path):
+        """Test clearing OAuth cache."""
+        auth = YouTubeMusicAuth(token_cache_path=tmp_path / "oauth.json")
+        auth.token_cache_path.parent.mkdir(parents=True, exist_ok=True)
+        auth.token_cache_path.write_text('{"test": "data"}')
 
-    def test_generate_pkce_challenge(self, auth):
-        """Test PKCE challenge generation."""
-        verifier = "test_verifier_string_that_is_long_enough_for_pkce"
-        challenge = auth._generate_code_challenge(verifier)
-        assert challenge is not None
-        assert len(challenge) > 0
+        auth.clear_cache()
 
-    def test_clear_cache(self, auth, tmp_path):
-        """Test clearing token cache."""
-        token_path = tmp_path / "token.json"
-        token_path.write_text('{"test": "data"}')
+        assert not auth.token_cache_path.exists()
 
-        auth_with_cache = SpotifyAuth(
-            client_id="test",
-            token_cache_path=token_path
-        )
-        auth_with_cache.clear_cache()
+    def test_clear_cache_browser(self, tmp_path):
+        """Test clearing browser auth cache."""
+        auth = YouTubeMusicAuth(token_cache_path=tmp_path / "oauth.json")
+        auth.browser_cache_path.parent.mkdir(parents=True, exist_ok=True)
+        auth.browser_cache_path.write_text('{"test": "data"}')
 
-        assert not token_path.exists()
+        auth.clear_cache()
+
+        assert not auth.browser_cache_path.exists()
 
 
-class TestSpotifyService:
-    """Tests for Spotify service client."""
+class TestYouTubeMusicService:
+    """Tests for YouTube Music service client."""
 
     @pytest.fixture
-    def mock_auth(self):
-        """Create mock auth."""
-        auth = Mock(spec=SpotifyAuth)
+    def mock_ytmusic(self):
+        """Create mock ytmusicapi client."""
+        client = Mock()
+        client.get_liked_songs.return_value = {
+            "tracks": []
+        }
+        client.search.return_value = []
+        client.rate_song.return_value = None
+        client.get_library_playlists.return_value = []
+        return client
+
+    @pytest.fixture
+    def mock_auth(self, mock_ytmusic):
+        """Create mock auth that returns mock client."""
+        auth = Mock(spec=YouTubeMusicAuth)
         auth.is_authenticated = True
-        auth.access_token = "test_access_token"
-        auth.get_auth_header.return_value = {"Authorization": "Bearer test_access_token"}
+        auth.get_client.return_value = mock_ytmusic
         return auth
 
     @pytest.fixture
     def service(self, mock_auth):
         """Create service with mock auth."""
-        svc = SpotifyService(client_id="test_id", auth=mock_auth)
-        return svc
+        service = YouTubeMusicService.__new__(YouTubeMusicService)
+        service._auth = mock_auth
+        service._client = None
+        return service
 
     # =========================================================================
     # Property Tests
@@ -101,7 +119,7 @@ class TestSpotifyService:
 
     def test_name(self, service):
         """Test service name."""
-        assert service.name == "Spotify"
+        assert service.name == "YouTube Music"
 
     def test_is_authenticated(self, service, mock_auth):
         """Test is_authenticated property."""
@@ -115,23 +133,20 @@ class TestSpotifyService:
     # Track Parsing Tests
     # =========================================================================
 
-    def test_parse_track(self, service, spotify_track_response):
-        """Test parsing Spotify track response."""
-        song = service._parse_track(spotify_track_response)
+    def test_parse_track(self, service, youtube_track_response):
+        """Test parsing YouTube Music track response."""
+        song = service._parse_track(youtube_track_response)
 
         assert song.title == "Never Gonna Give You Up"
         assert len(song.artists) == 1
         assert song.artists[0].name == "Rick Astley"
-        assert song.album.name == "Whenever You Need Somebody"
-        assert song.duration_ms == 213573
-        assert song.isrc == "GBARL9300135"
-        assert song.get_platform_id("spotify") == "4uLU6hMCjMI75M1A2tKUQC"
+        assert song.get_platform_id("youtube_music") == "dQw4w9WgXcQ"
 
     def test_parse_track_minimal(self, service):
         """Test parsing track with minimal data."""
         data = {
-            "id": "abc123",
-            "name": "Test Song",
+            "videoId": "abc123",
+            "title": "Test Song",
             "artists": [{"name": "Test Artist"}]
         }
 
@@ -140,186 +155,269 @@ class TestSpotifyService:
         assert song.title == "Test Song"
         assert song.artists[0].name == "Test Artist"
 
+    def test_parse_track_with_duration_string(self, service):
+        """Test parsing track with duration as string."""
+        data = {
+            "videoId": "abc123",
+            "title": "Test",
+            "artists": [{"name": "Artist"}],
+            "duration": "3:45"
+        }
+
+        song = service._parse_track(data)
+
+        # 3:45 = 225 seconds = 225000 ms
+        assert song.duration_ms == 225000
+
+    def test_parse_track_with_duration_seconds(self, service):
+        """Test parsing track with duration_seconds field."""
+        data = {
+            "videoId": "abc123",
+            "title": "Test",
+            "artists": [{"name": "Artist"}],
+            "duration_seconds": 180
+        }
+
+        song = service._parse_track(data)
+
+        assert song.duration_ms == 180000
+
+    def test_parse_track_like_status(self, service):
+        """Test parsing track with like status."""
+        data = {
+            "videoId": "abc123",
+            "title": "Test",
+            "artists": [{"name": "Artist"}],
+            "likeStatus": "LIKE"
+        }
+
+        song = service._parse_track(data)
+
+        assert song.like_status == LikeStatus.LIKED
+
     def test_parse_track_multiple_artists(self, service):
         """Test parsing track with multiple artists."""
         data = {
-            "id": "abc123",
-            "name": "Collaboration",
+            "videoId": "abc123",
+            "title": "Collab Song",
             "artists": [
                 {"id": "1", "name": "Artist One"},
-                {"id": "2", "name": "Artist Two"},
-                {"id": "3", "name": "Artist Three"}
+                {"id": "2", "name": "Artist Two"}
             ]
         }
 
         song = service._parse_track(data)
 
-        assert len(song.artists) == 3
-        assert song.artist_names == "Artist One, Artist Two, Artist Three"
+        assert len(song.artists) == 2
+        assert song.artist_names == "Artist One, Artist Two"
+
+    # =========================================================================
+    # Duration Parsing Tests
+    # =========================================================================
+
+    def test_parse_duration_mm_ss(self, service):
+        """Test parsing MM:SS duration format."""
+        assert service._parse_duration_string("3:45") == 225000
+        assert service._parse_duration_string("0:30") == 30000
+        assert service._parse_duration_string("10:00") == 600000
+
+    def test_parse_duration_h_mm_ss(self, service):
+        """Test parsing H:MM:SS duration format."""
+        assert service._parse_duration_string("1:00:00") == 3600000
+        assert service._parse_duration_string("1:30:45") == 5445000
+
+    def test_parse_duration_invalid(self, service):
+        """Test parsing invalid duration."""
+        assert service._parse_duration_string("invalid") is None
+        assert service._parse_duration_string("") is None
 
     # =========================================================================
     # Liked Songs Tests
     # =========================================================================
 
-    @patch.object(SpotifyService, "_api_request")
-    def test_get_liked_songs(self, mock_api, service, spotify_liked_songs_response):
+    def test_get_liked_songs(self, service, mock_auth, mock_ytmusic, youtube_track_response):
         """Test getting liked songs."""
-        mock_api.return_value = spotify_liked_songs_response
+        mock_ytmusic.get_liked_songs.return_value = {
+            "tracks": [youtube_track_response]
+        }
 
         songs = service.get_liked_songs(limit=10)
 
         assert len(songs) == 1
         assert songs[0].title == "Never Gonna Give You Up"
 
-    @patch.object(SpotifyService, "_api_request")
-    def test_get_liked_songs_pagination(self, mock_api, service):
-        """Test pagination when getting liked songs."""
-        # First page
-        page1 = {
-            "items": [{"track": {"id": "1", "name": "Song 1", "artists": [{"name": "Artist"}]}}],
-            "next": "http://api.spotify.com/page2",
-            "total": 2
-        }
-        # Second page
-        page2 = {
-            "items": [{"track": {"id": "2", "name": "Song 2", "artists": [{"name": "Artist"}]}}],
-            "next": None,
-            "total": 2
-        }
+    def test_get_liked_songs_empty(self, service, mock_auth, mock_ytmusic):
+        """Test getting liked songs when empty."""
+        mock_ytmusic.get_liked_songs.return_value = {"tracks": []}
 
-        mock_api.side_effect = [page1, page2]
+        songs = service.get_liked_songs()
 
-        songs = service.get_liked_songs(limit=10)
+        assert len(songs) == 0
 
-        assert len(songs) == 2
+    def test_get_liked_songs_with_limit(self, service, mock_auth, mock_ytmusic):
+        """Test limit is passed to API."""
+        mock_ytmusic.get_liked_songs.return_value = {"tracks": []}
 
-    @patch.object(SpotifyService, "_api_request")
-    def test_like_song(self, mock_api, service):
+        service.get_liked_songs(limit=50)
+
+        mock_ytmusic.get_liked_songs.assert_called_once_with(limit=50)
+
+    def test_like_song(self, service, mock_auth, mock_ytmusic, sample_song):
         """Test liking a song."""
-        mock_api.return_value = None
-        song = Song(
-            title="Test",
-            artists=[Artist(name="Artist")],
-            platform_ids={"spotify": "test_id"}
-        )
+        sample_song.platform_ids["youtube_music"] = "dQw4w9WgXcQ"
+
+        result = service.like_song(sample_song)
+
+        assert result is True
+        mock_ytmusic.rate_song.assert_called_once_with(videoId="dQw4w9WgXcQ", rating="LIKE")
+
+    def test_like_song_no_id(self, service, mock_auth, mock_ytmusic):
+        """Test liking song without YouTube ID."""
+        song = Song(title="Test", artists=[Artist(name="Artist")])
 
         result = service.like_song(song)
 
-        assert result is True
-        mock_api.assert_called()
+        assert result is False
+        mock_ytmusic.rate_song.assert_not_called()
 
-    @patch.object(SpotifyService, "_api_request")
-    def test_unlike_song(self, mock_api, service):
+    def test_unlike_song(self, service, mock_auth, mock_ytmusic, sample_song):
         """Test unliking a song."""
-        mock_api.return_value = None
-        song = Song(
-            title="Test",
-            artists=[Artist(name="Artist")],
-            platform_ids={"spotify": "test_id"}
-        )
+        sample_song.platform_ids["youtube_music"] = "dQw4w9WgXcQ"
 
-        result = service.unlike_song(song)
+        result = service.unlike_song(sample_song)
 
         assert result is True
+        mock_ytmusic.rate_song.assert_called_once_with(videoId="dQw4w9WgXcQ", rating="INDIFFERENT")
 
     # =========================================================================
     # Search Tests
     # =========================================================================
 
-    @patch.object(SpotifyService, "_api_request")
-    def test_search_songs(self, mock_api, service, spotify_track_response):
+    def test_search_songs(self, service, mock_auth, mock_ytmusic, youtube_track_response):
         """Test searching for songs."""
-        mock_api.return_value = {
-            "tracks": {
-                "items": [spotify_track_response]
-            }
-        }
+        mock_ytmusic.search.return_value = [youtube_track_response]
 
         results = service.search_songs("Never Gonna Give You Up", limit=10)
 
         assert len(results) == 1
         assert results[0].title == "Never Gonna Give You Up"
+        mock_ytmusic.search.assert_called_once()
 
-    @patch.object(SpotifyService, "_api_request")
-    def test_search_songs_empty(self, mock_api, service):
+    def test_search_songs_empty(self, service, mock_auth, mock_ytmusic):
         """Test search with no results."""
-        mock_api.return_value = {"tracks": {"items": []}}
+        mock_ytmusic.search.return_value = []
 
         results = service.search_songs("asdfghjkl", limit=10)
 
         assert len(results) == 0
 
+    def test_search_songs_filter(self, service, mock_auth, mock_ytmusic):
+        """Test that search uses 'songs' filter."""
+        mock_ytmusic.search.return_value = []
+
+        service.search_songs("test", limit=5)
+
+        # Verify filter parameter
+        call_args = mock_ytmusic.search.call_args
+        assert call_args[1].get("filter") == "songs" or "songs" in str(call_args)
+
     # =========================================================================
     # Playlist Tests
     # =========================================================================
 
-    @patch.object(SpotifyService, "_api_request")
-    def test_get_playlists(self, mock_api, service):
+    def test_get_playlists(self, service, mock_auth, mock_ytmusic):
         """Test getting user playlists."""
-        mock_api.return_value = {
-            "items": [
-                {
-                    "id": "playlist1",
-                    "name": "My Playlist",
-                    "description": "Test playlist",
-                    "tracks": {"total": 10}
-                }
-            ]
-        }
+        mock_ytmusic.get_library_playlists.return_value = [
+            {
+                "playlistId": "PLtest123",
+                "title": "My Playlist",
+                "description": "Test playlist",
+                "count": 10
+            }
+        ]
 
         playlists = service.get_playlists()
 
         assert len(playlists) == 1
         assert playlists[0].name == "My Playlist"
+        assert playlists[0].get_platform_id("youtube_music") == "PLtest123"
 
-    @patch.object(SpotifyService, "_api_request")
-    def test_create_playlist(self, mock_api, service):
+    def test_create_playlist(self, service, mock_auth, mock_ytmusic):
         """Test creating a playlist."""
-        mock_api.return_value = {
-            "id": "new_playlist_id",
-            "name": "New Playlist",
-            "description": "Test description"
-        }
+        mock_ytmusic.create_playlist.return_value = "new_playlist_id"
 
-        playlist = service.create_playlist("New Playlist", "Test description")
+        playlist = service.create_playlist("New Playlist", "Description")
 
         assert playlist.name == "New Playlist"
-        assert playlist.get_platform_id("spotify") == "new_playlist_id"
+        assert playlist.get_platform_id("youtube_music") == "new_playlist_id"
+
+    def test_add_songs_to_playlist(self, service, mock_auth, mock_ytmusic, sample_playlist):
+        """Test adding songs to playlist."""
+        sample_playlist.platform_ids["youtube_music"] = "PLtest123"
+
+        songs = [
+            Song(
+                title="Song 1",
+                artists=[Artist(name="Artist")],
+                platform_ids={"youtube_music": "vid1"}
+            ),
+            Song(
+                title="Song 2",
+                artists=[Artist(name="Artist")],
+                platform_ids={"youtube_music": "vid2"}
+            )
+        ]
+
+        result = service.add_songs_to_playlist(sample_playlist, songs)
+
+        # Returns count of added songs or True
+        assert result  # truthy check
+        mock_ytmusic.add_playlist_items.assert_called_once()
 
     # =========================================================================
-    # ISRC Tests
+    # Error Handling Tests
     # =========================================================================
 
-    @patch.object(SpotifyService, "_api_request")
-    def test_get_song_by_isrc(self, mock_api, service, spotify_track_response):
-        """Test finding song by ISRC."""
-        mock_api.return_value = {
-            "tracks": {
-                "items": [spotify_track_response]
-            }
-        }
+    def test_get_liked_songs_api_error(self, service, mock_auth, mock_ytmusic):
+        """Test handling API errors in get_liked_songs."""
+        mock_ytmusic.get_liked_songs.side_effect = Exception("API Error")
 
-        song = service.get_song_by_isrc("GBARL9300135")
+        with pytest.raises(YouTubeMusicAPIError):
+            service.get_liked_songs()
 
-        assert song is not None
-        assert song.isrc == "GBARL9300135"
+    def test_search_songs_api_error(self, service, mock_auth, mock_ytmusic):
+        """Test handling API errors in search."""
+        mock_ytmusic.search.side_effect = Exception("API Error")
 
-    @patch.object(SpotifyService, "_api_request")
-    def test_get_song_by_isrc_not_found(self, mock_api, service):
-        """Test ISRC lookup when not found."""
-        mock_api.return_value = {"tracks": {"items": []}}
+        with pytest.raises(YouTubeMusicAPIError):
+            service.search_songs("test")
 
-        song = service.get_song_by_isrc("INVALID_ISRC")
+    def test_like_song_api_error(self, service, mock_auth, mock_ytmusic, sample_song):
+        """Test handling API errors when liking."""
+        sample_song.platform_ids["youtube_music"] = "test_id"
+        mock_ytmusic.rate_song.side_effect = Exception("API Error")
 
-        assert song is None
+        result = service.like_song(sample_song)
+
+        assert result is False
 
 
-class TestSpotifyServiceIntegration:
-    """Integration-style tests for Spotify service."""
+class TestYouTubeMusicServiceIntegration:
+    """Integration-style tests for YouTube Music service."""
 
-    def test_service_creation(self):
-        """Test creating service with client ID."""
-        service = SpotifyService(client_id="test_client_id")
+    def test_service_creation_with_credentials(self):
+        """Test creating service with OAuth credentials."""
+        service = YouTubeMusicService(
+            client_id="test_id",
+            client_secret="test_secret"
+        )
 
-        assert service.name == "Spotify"
+        assert service.name == "YouTube Music"
+        assert service._auth is not None
+
+    def test_service_creation_without_credentials(self):
+        """Test creating service without credentials (for browser auth)."""
+        service = YouTubeMusicService()
+
+        assert service.name == "YouTube Music"
         assert service._auth is not None
