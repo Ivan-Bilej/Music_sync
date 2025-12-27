@@ -6,6 +6,8 @@ Sync your liked songs and playlists between Spotify and YouTube Music.
 music-sync sync run spotify youtube
 ```
 
+I very much appreciate the developer of package ytmusicapi (`https://github.com/sigma67/ytmusicapi`) that actually allowed this idea to flourish more easily.
+
 ## Features
 
 - **Sync liked songs** between Spotify ↔ YouTube Music
